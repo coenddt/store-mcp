@@ -262,7 +262,7 @@ async function createServer(store, opts = {}) {
   if (typeof opts.text2query !== 'function') {
     try {
       opts.text2query = require('nodejs-store').text2query;
-    } catch (_) { /* 宿主未装：下方守卫统一裁决 */ }
+    } catch { /* 宿主未装：下方守卫统一裁决 */ }
     if (typeof opts.text2query !== 'function') {
       throw new Error(
         'store-mcp: query 工具强制 text2query 档（spec/02），但未取得档位上下文。'
