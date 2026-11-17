@@ -11,19 +11,12 @@ const path = require('node:path');
 
 const index = require('../src/index.js');
 const { mockStore } = require('./mock-store.js');
-const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
-const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+const { startInMemory, startWithProfile } = require('./helpers/mcp-fixtures');
 
 const cases = require(path.join(__dirname, '..', '..', 'conformance', 'cases.json'));
 
-async function start(store, opts = {}) {
-  if (opts.text2query === undefined) opts.text2query = async (fn) => fn();
-  const { server } = await index.createServer(store, opts);
-  const client = new Client({ name: 'conformance', version: '0.0.0' });
-  const [ct, st] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(st), client.connect(ct)]);
-  return { client, store };
-}
+// InMemory 装配取自共用辅助文件；client name 保持 'conformance'（仅连接标识，不参与断言）
+const start = (store, opts) => startInMemory(store, opts, 'conformance');
 
 const parse = (r) => JSON.parse(r.content[0].text);
 
@@ -90,13 +83,10 @@ test('conformance/update+remove: idField 定位键', async () => {
 
 test('conformance/query: 强制 text2query 档 + 透传', async () => {
   const s = mockStore();
-  let inProfile = false;
-  const { client } = await start(s, {
-    text2query: async (fn) => { inProfile = true; return fn(); },
-  });
+  const { client, calledInProfile } = await startWithProfile(s);
   const r = await client.callTool({ name: cases.query.tool, arguments: cases.query.args });
   assert.strictEqual(r.isError, undefined);
-  assert.strictEqual(inProfile, true);
+  assert.strictEqual(calledInProfile(), true);
   const [op, q, params] = s.calls[0];
   assert.strictEqual(op, cases.query.expected_op.node);
   assert.strictEqual(q, cases.query.expected_q);

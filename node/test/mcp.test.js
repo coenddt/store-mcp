@@ -16,17 +16,9 @@ const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
-// ── 测试专用装配：低层 Server + InMemoryTransport（不占 stdio）──
+// ── 测试专用装配取自共用辅助文件（低层 Server + InMemoryTransport，不占 stdio）──
 
-async function start(store, opts = {}) {
-  // 缺省注入 mock 档位上下文（不测装配守卫的用例不该被它干扰；守卫用例直接调 createServer）
-  if (opts.text2query === undefined) opts.text2query = async (fn) => fn();
-  const { server } = await index.createServer(store, opts);
-  const client = new Client({ name: 'test-client', version: '0.0.0' });
-  const [ct, st] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(st), client.connect(ct)]);
-  return { client, store };
-}
+const { startInMemory: start, startWithProfile, askOpts } = require('./helpers/mcp-fixtures');
 
 const USER_PROJ = ' { name, full }';
 
@@ -46,10 +38,7 @@ test('tools/list: 2 模型 × 5 + query + describe_schemas，归档表与 hidden
 
 test('ask 工具：配 llm + ctx 才注册', async () => {
   const s = mockStore();
-  const { client } = await start(s, {
-    llm: 'gpt', ctx: { userId: 'u1', roles: ['admin'] },
-    hostAsk: async () => ({ data: [1], attempts: [{ rows: 1 }], events: [] }),
-  });
+  const { client } = await start(s, askOpts());
   const { tools } = await client.listTools();
   assert.ok(tools.some((t) => t.name === 'ask'), '配 llm 应注册 ask');
 });
@@ -122,13 +111,10 @@ test('update_User / delete_User: idField 定位键', async () => {
 
 test('query: 经 opts.text2query 档位上下文执行（沙箱强制）', async () => {
   const s = mockStore();
-  let inProfile = false;
-  const { client } = await start(s, {
-    text2query: async (fn) => { inProfile = true; return fn(); },
-  });
+  const { client, calledInProfile } = await startWithProfile(s);
   const r = await client.callTool({ name: 'query', arguments: { gql: 'User -> { name }', params: {} } });
   assert.strictEqual(r.isError, undefined);
-  assert.strictEqual(inProfile, true, 'query 必须在 text2query 档内执行');
+  assert.strictEqual(calledInProfile(), true, 'query 必须在 text2query 档内执行');
   assert.deepStrictEqual(s.calls[0], ['query', 'User -> { name }', {}]);
 });
 

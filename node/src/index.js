@@ -52,40 +52,69 @@ function assertObject(value, field) {
 }
 
 // ── spec/03：错误判定链（name 判定跨包安全，不依赖宿主 instanceof）──
-function errorOf(e) {
-  // spec/03 判定链第 1 层：宿主反馈事件 profile_blocked（core 未拦住 = 告警信号）。
-  // 事件可能以异常对象携带 type/event_type 到达（宿主 sink 的 per-call 事件面），
-  // conformance 的 profile_blocked_event_type 即消费此字段。
+
+/**
+ * spec/03 判定链第 1 层：宿主反馈事件 profile_blocked（core 未拦住 = 告警信号）。
+ * 事件可能以异常对象携带 type/event_type 到达（宿主 sink 的 per-call 事件面），
+ * conformance 的 profile_blocked_event_type 即消费此字段。
+ * 主码保持旧值 planError；具体语义放 detailCode（不惊动按 planError 分支的调用方）。
+ */
+function profileBlockedOf(e) {
   const eventType = e && (e.event_type || e.type);
-  if (eventType === 'profile_blocked' || (e && e.code === 'profile_blocked')) {
-    // 主码保持旧值 planError；具体语义放 detailCode（不惊动按 planError 分支的调用方）
-    return { code: 'planError', detailCode: 'profileBlocked', message: String(e.message) };
-  }
-  if (e && e.name === 'SkinError') {
-    const out = { code: e.code, message: e.message };
-    // A1 错误族：machine code 统一 snake_case；legacyCode 供既有调用方过渡（本轮兼容层）
-    if (e.code === 'not_found') out.legacyCode = 'notFound';
-    if (e.detailCode) out.detailCode = e.detailCode;
-    return out;
-  }
-  if (e && e.name === 'AskExhausted') return { code: 'askExhausted', message: String(e.message) };
-  if (e && e.name === 'PermissionError') return { code: 'permissionDenied', message: String(e.message) };
-  if (e && (e.name === 'NoContextError' || e.code === 'no_context')) {
-    return { code: 'noContext', message: String(e.message) };
-  }
-  if (e && e.name === 'ProfileViolation') return { code: 'profileBlocked', message: String(e.message) };
-  // spec/03「core 稳定错误前缀：原样透传」——宿主/core 以字符串前缀到达时按前缀映射到
-  // 判定链同一枚举（否则权限/无上下文/未找到会被兜成 planError，跨语义丢失）。
-  const msg = e && typeof e.message === 'string' ? e.message : '';
-  // 前缀映射：主码仍回旧值 planError，具体语义放 detailCode（老码原地不动）
+  if (eventType !== 'profile_blocked' && !(e && e.code === 'profile_blocked')) return null;
+  return { code: 'planError', detailCode: 'profileBlocked', message: String(e.message) };
+}
+
+/** SkinError（皮肤自身错误）：A1 错误族 machine code 统一 snake_case，legacyCode 供既有调用方过渡 */
+function skinErrorOf(e) {
+  const out = { code: e.code, message: e.message };
+  if (e.code === 'not_found') out.legacyCode = 'notFound';
+  if (e.detailCode) out.detailCode = e.detailCode;
+  return out;
+}
+
+/** 宿主错误类名 → 皮肤主码（NoContext 另接受 machine code `no_context`） */
+const NAME_CODES = {
+  AskExhausted: 'askExhausted',
+  PermissionError: 'permissionDenied',
+  NoContextError: 'noContext',
+  ProfileViolation: 'profileBlocked',
+};
+
+function nameCodeOf(e) {
+  if (!e) return null;
+  if (NAME_CODES[e.name]) return NAME_CODES[e.name];
+  if (e.code === 'no_context') return 'noContext';
+  return null;
+}
+
+/** spec/03「core 稳定错误前缀」→ detailCode（主码仍回旧值 planError，老码原地不动） */
+function prefixDetailCode(msg) {
+  if (msg.startsWith('ERR_PERMISSION:')) return 'permissionDenied';
+  if (msg.startsWith('ERR_NO_CONTEXT:')) return 'noContext';
+  if (msg.startsWith('ERR_NOT_FOUND:') || msg.startsWith('ERR_RESOURCE_NOT_FOUND:')) return 'not_found';
+  return null;
+}
+
+/** 字符串/机器码通道的旧码档（先判 machine code，再判 core 前缀；message 取用口径各自保持原样） */
+function legacyErrorOf(e, msg) {
   if (e && (e.code === 'NOT_FOUND' || e.code === 'ERR_NOT_FOUND')) {
     return { code: 'planError', detailCode: 'not_found', message: String(e.message) };
   }
-  if (msg.startsWith('ERR_PERMISSION:')) return { code: 'planError', detailCode: 'permissionDenied', message: msg };
-  if (msg.startsWith('ERR_NO_CONTEXT:')) return { code: 'planError', detailCode: 'noContext', message: msg };
-  if (msg.startsWith('ERR_NOT_FOUND:') || msg.startsWith('ERR_RESOURCE_NOT_FOUND:')) {
-    return { code: 'planError', detailCode: 'not_found', message: msg };
-  }
+  const detailCode = prefixDetailCode(msg);
+  if (!detailCode) return null;
+  return { code: 'planError', detailCode, message: msg };
+}
+
+function errorOf(e) {
+  const blocked = profileBlockedOf(e);
+  if (blocked) return blocked;
+  if (e && e.name === 'SkinError') return skinErrorOf(e);
+  const byName = nameCodeOf(e);
+  if (byName) return { code: byName, message: String(e.message) };
+  const msg = e && typeof e.message === 'string' ? e.message : '';
+  const legacy = legacyErrorOf(e, msg);
+  if (legacy) return legacy;
   return { code: 'planError', message: String((e && e.message) || e) };
 }
 
@@ -124,6 +153,36 @@ const DESCRIBE_TOOL = {
   inputSchema: obj({}, []),
 };
 
+/** 单模型的工具清单 + handler 注册（工具名冲突在装配期硬失败；模型级 hidden 跳过） */
+function addModelTools(store, name, defn, tools, handlers) {
+  const xm = (defn && defn['x-mcp']) || {};
+  if (xm.hidden) return; // spec/01 注记：模型级 hidden
+  const proj = schemaProjection(defn);
+  const idField = idFieldOf(defn);
+  for (const t of modelTools(name, defn, defn && defn.description)) {
+    if (tools.some((x) => x.name === t.name)) {
+      throw new Error(`ERR_NAME_CONFLICT:工具名 "${t.name}" 冲突（spec/01）`);
+    }
+    tools.push(t);
+    handlers.set(t.name, modelHandler(store, t.name, name, proj, idField));
+  }
+}
+
+/**
+ * spec/01：ask 仅 opts.llm 提供时注册；配 llm 缺 ctx 装配期抛错（fail-secure）。
+ * HTTP 传输下 ctx 随请求到达（ctxFromRequest），装配期无静态 ctx 属正常。
+ * @returns {boolean} 是否注册 ask
+ */
+function askEnabled(opts) {
+  if (opts.llm === undefined || opts.llm === null) return false;
+  if ((opts.ctx === undefined || opts.ctx === null) && typeof opts.ctxFromRequest !== 'function') {
+    throw new Error(
+      'store-mcp: opts.llm 已提供但缺 opts.ctx —— ask 工具需要服务端用户上下文（如 {userId, roles}）；'
+      + 'ctx 属受信参数，不进任何工具入参（D5）');
+  }
+  return true;
+}
+
 /**
  * 收集工具面（归档过滤 + x-mcp 注记 + ask 启用守卫）。
  * @returns {{tools: object[], handlers: Map<string, Function>}}
@@ -135,18 +194,7 @@ function buildSurface(store, opts = {}) {
 
   for (const name of names) {
     const defn = typeof store.get === 'function' ? store.get(name) : null;
-    const xm = (defn && defn['x-mcp']) || {};
-    if (xm.hidden) continue; // spec/01 注记：模型级 hidden
-    const proj = schemaProjection(defn);
-    const idField = idFieldOf(defn);
-    const description = defn && defn.description;
-    for (const t of modelTools(name, defn, description)) {
-      if (tools.some((x) => x.name === t.name)) {
-        throw new Error(`ERR_NAME_CONFLICT:工具名 "${t.name}" 冲突（spec/01）`);
-      }
-      tools.push(t);
-      handlers.set(t.name, modelHandler(store, t.name, name, proj, idField));
-    }
+    addModelTools(store, name, defn, tools, handlers);
   }
 
   // spec/02：query 工具强制 text2query 档 —— 档位上下文取用顺序见文件头
@@ -157,14 +205,7 @@ function buildSurface(store, opts = {}) {
   tools.push(DESCRIBE_TOOL);
   handlers.set('describe_schemas', describeHandler(store, opts));
 
-  // spec/01：ask 仅 opts.llm 提供时注册；配 llm 缺 ctx 装配期抛错（fail-secure）
-  if (opts.llm !== undefined && opts.llm !== null) {
-    // HTTP 传输下 ctx 随请求到达（ctxFromRequest），装配期无静态 ctx 属正常
-    if ((opts.ctx === undefined || opts.ctx === null) && typeof opts.ctxFromRequest !== 'function') {
-      throw new Error(
-        'store-mcp: opts.llm 已提供但缺 opts.ctx —— ask 工具需要服务端用户上下文（如 {userId, roles}）；'
-        + 'ctx 属受信参数，不进任何工具入参（D5）');
-    }
+  if (askEnabled(opts)) {
     tools.push(ASK_TOOL);
     handlers.set('ask', askHandler(opts));
   }
@@ -242,13 +283,10 @@ function exportTools(store, opts = {}) {
   return { tools: buildSurface(store, opts).tools };
 }
 
-/**
- * 装配 MCP Server（全部守卫在此，不绑传输——测试经 InMemoryTransport、v1 HTTP 经此复用）。
- */
-async function createServer(store, opts = {}) {
-  let sdk;
+/** 承载 SDK（可选依赖；缺装时给出安装指引） */
+function loadSdk() {
   try {
-    sdk = {
+    return {
       Server: require('@modelcontextprotocol/sdk/server/index.js').Server,
       Schemas: require('@modelcontextprotocol/sdk/types.js'),
     };
@@ -257,31 +295,86 @@ async function createServer(store, opts = {}) {
       `store-mcp-node 缺承载依赖 @modelcontextprotocol/sdk（${e.message}）。`
       + '安装：npm i @modelcontextprotocol/sdk');
   }
+}
 
-  // spec/02：query 工具强制 text2query 档 —— opts.text2query 优先，缺省从宿主取，两者皆无 ⇒ 拒绝装配
+/**
+ * spec/02：query 工具强制 text2query 档 —— opts.text2query 优先，缺省从宿主取，两者皆无 ⇒ 拒绝装配。
+ * @param {object} opts 装配参数（就地回填 opts.text2query）
+ */
+function resolveText2query(opts) {
+  if (typeof opts.text2query === 'function') return;
+  try {
+    opts.text2query = require('nodejs-store').text2query;
+  } catch { /* 宿主未装：下方守卫统一裁决 */ }
   if (typeof opts.text2query !== 'function') {
+    throw new Error(
+      'store-mcp: query 工具强制 text2query 档（spec/02），但未取得档位上下文。'
+      + '安装 nodejs-store 或传 opts.text2query（签名 fn(async fn) -> Promise）');
+  }
+}
+
+/** spec/01：ask 依赖装配（opts.llm 提供时）—— 缺 ctx 硬失败，hostAsk 缺省从宿主注入 */
+function resolveAskDeps(opts) {
+  if (opts.llm == null) return;
+  if (opts.ctx == null && typeof opts.ctxFromRequest !== 'function') {
+    throw new Error('store-mcp: opts.llm 已提供但缺 opts.ctx（fail-secure，spec/01）');
+  }
+  if (typeof opts.hostAsk === 'function') return;
+  try {
+    const host = require('nodejs-store');
+    opts.hostAsk = (q) => host.ask(q, { llm: opts.llm, ctx: opts.ctx });
+  } catch (e) {
+    throw new Error(`store-mcp: ask 工具需要宿主 nodejs-store（${e.message}）。安装：npm i nodejs-store`);
+  }
+}
+
+/**
+ * spec/02：contextProvider 抛错分档 —— 主码仍回旧值 planError（不惊动下游分支），
+ * 具体语义放 detailCode：PermissionError ⇒ permissionDenied，
+ * 其余（含解析/网络失败）⇒ unauthenticated（禁静默兜底）。
+ */
+function contextErrorOf(e) {
+  if (e && e.name === 'PermissionError') return new SkinError('permissionDenied', String(e.message));
+  return new SkinError('planError', String(e && e.message !== undefined ? e.message : e), 'unauthenticated');
+}
+
+/** spec/02：装配并注入请求上下文（null/undefined 同样显式注入 ⇒ 清除语义落地） */
+async function applyRequestContext(store, opts, req) {
+  if (!opts.contextProvider) return;
+  let ctx;
+  try {
+    ctx = await opts.contextProvider(req.params._meta);
+  } catch (e) {
+    throw contextErrorOf(e);
+  }
+  await store.setContext(ctx === undefined ? null : ctx);
+}
+
+/** tools/call 处理器：错误一律转结构化结果（成功响应不含任何 error 键，spec/03 正向断言） */
+function makeCallTool(store, opts, handlers) {
+  return async (req) => {
+    const name = req.params.name;
+    const args = req.params.arguments || {};
+    const handler = handlers.get(name);
     try {
-      opts.text2query = require('nodejs-store').text2query;
-    } catch { /* 宿主未装：下方守卫统一裁决 */ }
-    if (typeof opts.text2query !== 'function') {
-      throw new Error(
-        'store-mcp: query 工具强制 text2query 档（spec/02），但未取得档位上下文。'
-        + '安装 nodejs-store 或传 opts.text2query（签名 fn(async fn) -> Promise）');
+      if (!handler) throw new SkinError('invalidParam', `未知工具: ${name}`);
+      await applyRequestContext(store, opts, req);
+      const data = await handler(args);
+      return { content: [{ type: 'text', text: JSON.stringify(data === undefined ? null : data) }] };
+    } catch (e) {
+      const err = errorOf(e);
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify(err) }] };
     }
-  }
-  if (opts.llm != null) {
-    if (opts.ctx == null && typeof opts.ctxFromRequest !== 'function') {
-      throw new Error('store-mcp: opts.llm 已提供但缺 opts.ctx（fail-secure，spec/01）');
-    }
-    if (typeof opts.hostAsk !== 'function') {
-      try {
-        const host = require('nodejs-store');
-        opts.hostAsk = (q) => host.ask(q, { llm: opts.llm, ctx: opts.ctx });
-      } catch (e) {
-        throw new Error(`store-mcp: ask 工具需要宿主 nodejs-store（${e.message}）。安装：npm i nodejs-store`);
-      }
-    }
-  }
+  };
+}
+
+/**
+ * 装配 MCP Server（全部守卫在此，不绑传输——测试经 InMemoryTransport、v1 HTTP 经此复用）。
+ */
+async function createServer(store, opts = {}) {
+  const sdk = loadSdk();
+  resolveText2query(opts);
+  resolveAskDeps(opts);
 
   const { tools, handlers } = buildSurface(store, opts);
   const server = new sdk.Server(
@@ -289,38 +382,7 @@ async function createServer(store, opts = {}) {
     { capabilities: { tools: {} } });
 
   server.setRequestHandler(sdk.Schemas.ListToolsRequestSchema, async () => ({ tools }));
-
-  server.setRequestHandler(sdk.Schemas.CallToolRequestSchema, async (req) => {
-    const name = req.params.name;
-    const args = req.params.arguments || {};
-    const handler = handlers.get(name);
-    try {
-      if (!handler) throw new SkinError('invalidParam', `未知工具: ${name}`);
-      if (opts.contextProvider) {
-        let ctx;
-        try {
-          ctx = await opts.contextProvider(req.params._meta);
-        } catch (e) {
-          // spec/02：contextProvider 抛错——主码仍回旧值 planError（不惊动下游分支），
-          // 具体语义放 detailCode：PermissionError ⇒ permissionDenied，
-          // 其余（含解析/网络失败）⇒ unauthenticated（禁静默兜底）。
-          if (e && e.name === 'PermissionError') throw new SkinError('permissionDenied', String(e.message));
-          throw new SkinError(
-            'planError',
-            String(e && e.message !== undefined ? e.message : e),
-            'unauthenticated',
-          );
-        }
-        await store.setContext(ctx === undefined ? null : ctx); // 显式清除语义，spec/02
-      }
-      const data = await handler(args);
-      // 成功响应不含任何 error 键（spec/03 正向断言）
-      return { content: [{ type: 'text', text: JSON.stringify(data === undefined ? null : data) }] };
-    } catch (e) {
-      const err = errorOf(e);
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify(err) }] };
-    }
-  });
+  server.setRequestHandler(sdk.Schemas.CallToolRequestSchema, makeCallTool(store, opts, handlers));
 
   return { server, tools };
 }
@@ -345,14 +407,8 @@ async function createStdioServer(store, opts = {}) {
  * - 端口占用不换端口：listen 的原生错误原样抛出（禁静默漂移）。
  * @returns {Promise<{server: import('node:http').Server, transport: {create: () => object}, endpoint: string, close: () => Promise<void>}>}
  */
-async function createHttpServer(store, opts = {}) {
-  const http = require('node:http');
-
-  const port = opts.port === undefined ? 8635 : opts.port;
-  const host = opts.host || '127.0.0.1';
-  const endpoint = opts.endpoint || '/mcp';
-  const ctxFromRequest = opts.ctxFromRequest;
-
+/** 上下文装配模式守卫：ctxFromRequest 必须为函数；静态 ctx 与每请求身份解码互斥 */
+function assertCtxModes(opts, ctxFromRequest) {
   if (ctxFromRequest !== undefined && ctxFromRequest !== null && typeof ctxFromRequest !== 'function') {
     throw new Error('store-mcp: opts.ctxFromRequest 必须为 async (req) => ctx 函数');
   }
@@ -361,30 +417,52 @@ async function createHttpServer(store, opts = {}) {
       'store-mcp: opts.ctx 与 opts.ctxFromRequest 互斥 —— 静态上下文与每请求身份解码不可同时装配'
       + '（HTTP 下 ctx 由 ctxFromRequest 逐请求决定）');
   }
+}
 
-  let StreamableHTTPServerTransport;
+/** streamable HTTP 传输（SDK 版本不足时给出升级指引） */
+function loadHttpTransport() {
   try {
-    ({ StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js'));
+    return require('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport;
   } catch (e) {
     throw new Error(
       `store-mcp-node 的 @modelcontextprotocol/sdk 缺 streamableHttp 传输（${e.message}）。`
       + '升级：npm i @modelcontextprotocol/sdk');
   }
+}
 
-  // 装配期先过一遍守卫（text2query 档位 / ask 依赖）：失败立即抛，不等首个请求才 500
-  await createServer(store, { ...opts });
+/** 建请求级 server + transport 并登记（无状态模式禁复用 transport：复用会串消息 ID） */
+async function openConnection(wire, req) {
+  const wireOpts = { ...wire.opts };
+  if (typeof wire.ctxFromRequest === 'function') wireOpts.ctx = await wire.ctxFromRequest(req);
+  const { server: mcpServer } = await createServer(wire.store, wireOpts);
+  const transport = wire.createTransport();
+  const conn = { transport, mcpServer };
+  wire.active.add(conn);
+  return conn;
+}
 
-  const createTransport = () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  const active = new Set(); // 活跃请求的 { transport, mcpServer }
+/** 连接清理（关闭失败仅告警，不吞掉已发生的错误语义） */
+function cleanupConnection(active, conn) {
+  active.delete(conn);
+  Promise.allSettled([conn.transport.close(), conn.mcpServer.close()]).then((rs) => {
+    for (const r of rs) if (r.status === 'rejected') console.error('store-mcp: HTTP 连接清理失败', r.reason);
+  });
+}
 
-  const cleanup = (conn) => {
-    active.delete(conn);
-    Promise.allSettled([conn.transport.close(), conn.mcpServer.close()]).then((rs) => {
-      for (const r of rs) if (r.status === 'rejected') console.error('store-mcp: HTTP 连接清理失败', r.reason);
-    });
-  };
+/** 失败响应：未发出头 ⇒ 500 JSON；已开始（如 SSE）⇒ 断开连接以显式失败，禁静默截断 */
+function failResponse(res, e) {
+  if (res.headersSent) {
+    res.destroy(e);
+    return;
+  }
+  res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ error: 'httpError', message: String((e && e.message) || e) }));
+}
 
-  const server = http.createServer(async (req, res) => {
+/** 单请求处理：路径分流 → 建连接 → 交给 SDK（内部按 req.method 分流 POST/GET/DELETE） */
+function makeHttpHandler(wire) {
+  const { endpoint } = wire;
+  return async (req, res) => {
     try {
       const { pathname } = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       if (pathname !== endpoint) {
@@ -392,49 +470,70 @@ async function createHttpServer(store, opts = {}) {
         res.end(JSON.stringify({ error: 'not_found', legacyError: 'notFound', message: `未知路径 ${pathname}（MCP endpoint 为 ${endpoint}）` }));
         return;
       }
-
-      const wireOpts = { ...opts };
-      if (typeof ctxFromRequest === 'function') {
-        wireOpts.ctx = await ctxFromRequest(req);
-      }
-      const { server: mcpServer } = await createServer(store, wireOpts);
-      const transport = createTransport();
-      const conn = { transport, mcpServer };
-      active.add(conn);
-      res.on('close', () => cleanup(conn));
-
-      await mcpServer.connect(transport);
-      await transport.handleRequest(req, res); // 内部按 req.method 分流 POST/GET/DELETE
+      const conn = await openConnection(wire, req);
+      res.on('close', () => cleanupConnection(wire.active, conn));
+      await conn.mcpServer.connect(conn.transport);
+      await conn.transport.handleRequest(req, res);
     } catch (e) {
-      if (!res.headersSent) {
-        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'httpError', message: String((e && e.message) || e) }));
-      } else {
-        res.destroy(e); // 响应已开始（如 SSE）：断开连接以显式失败，禁静默截断
-      }
+      failResponse(res, e);
     }
-  });
+  };
+}
 
-  await new Promise((resolve, reject) => {
+/** 监听一次，失败原样抛出（端口占用不换端口，禁静默漂移） */
+function listenOnce(server, port, host) {
+  return new Promise((resolve, reject) => {
     const onListening = () => { server.off('error', onError); resolve(); };
     const onError = (e) => { server.off('listening', onListening); reject(e); };
     server.once('error', onError);
     server.once('listening', onListening);
     server.listen(port, host);
   });
+}
 
-  const close = async () => {
-    const closed = new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
-    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
-    await closed;
-    const conns = [...active];
-    active.clear();
-    await Promise.all(conns.map((conn) => Promise.allSettled([conn.transport.close(), conn.mcpServer.close()])));
-  };
+/** 关闭监听并清理全部活跃连接 */
+async function closeServer(server, active) {
+  const closed = new Promise((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+  if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+  await closed;
+  const conns = [...active];
+  active.clear();
+  await Promise.all(conns.map((conn) => Promise.allSettled([conn.transport.close(), conn.mcpServer.close()])));
+}
 
-  return { server, transport: { create: createTransport }, endpoint, close };
+/**
+ * streamable HTTP 监听：装配 + 每请求一个 StreamableHTTPServerTransport。
+ * opts: { port = 8635, host = '127.0.0.1', ctx = null, ctxFromRequest = null, endpoint = '/mcp' }
+ * - SDK 无状态模式禁止复用 transport（webStandardStreamableHttp 硬约束：复用会串消息 ID），
+ *   故每个请求新建 transport + MCP Server；每请求 ctx 因此天然隔离。
+ * - ctxFromRequest: async (req) => ctxObj —— 每请求身份解码钩子，与静态 ctx 互斥（同给抛错）。
+ * - GET/DELETE 交给 SDK 默认行为，不做自定义会话管理。
+ * @returns {Promise<{server: import('node:http').Server, transport: {create: () => object}, endpoint: string, close: () => Promise<void>}>}
+ */
+async function createHttpServer(store, opts = {}) {
+  const http = require('node:http');
+
+  const port = opts.port === undefined ? 8635 : opts.port;
+  const host = opts.host || '127.0.0.1';
+  const endpoint = opts.endpoint || '/mcp';
+  const ctxFromRequest = opts.ctxFromRequest;
+
+  assertCtxModes(opts, ctxFromRequest);
+
+  const StreamableHTTPServerTransport = loadHttpTransport();
+
+  // 装配期先过一遍守卫（text2query 档位 / ask 依赖）：失败立即抛，不等首个请求才 500
+  await createServer(store, { ...opts });
+
+  const createTransport = () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  const active = new Set(); // 活跃请求的 { transport, mcpServer }
+  const wire = { store, opts, ctxFromRequest, createTransport, active, endpoint };
+  const server = http.createServer(makeHttpHandler(wire));
+
+  await listenOnce(server, port, host);
+  return { server, transport: { create: createTransport }, endpoint, close: () => closeServer(server, active) };
 }
 
 module.exports = { exportTools, createServer, createStdioServer, createHttpServer, filterArchived, schemaProjection, buildSurface, errorOf };

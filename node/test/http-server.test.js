@@ -12,6 +12,7 @@ const assert = require('node:assert');
 
 const index = require('../src/index.js');
 const { mockStore } = require('./mock-store.js');
+const { askOpts } = require('./helpers/mcp-fixtures');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
@@ -33,11 +34,7 @@ async function stop({ h, client }) {
 
 test('HTTP tools/list: 含 query / describe_schemas / ask（同一 buildSurface）', async () => {
   const s = mockStore();
-  const hdl = await startHttp(s, {
-    llm: 'gpt',
-    ctx: { userId: 'u1', roles: ['admin'] },
-    hostAsk: async () => ({ data: [1], attempts: [{ rows: 1 }], events: [] }),
-  });
+  const hdl = await startHttp(s, askOpts());
   try {
     const { tools } = await hdl.client.listTools();
     const names = tools.map((t) => t.name);
