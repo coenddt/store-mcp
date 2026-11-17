@@ -18,12 +18,14 @@
 const ARCHIVE_SUFFIX = 'Deleted';
 
 // ── spec/01：归档表过滤（与 store-api / store-graphql / store-grpc 逐字一致）──
+/** 归档表过滤：剔除「有同名存续表」的 <名>Deleted（spec/01，四端逐字一致） */
 function filterArchived(names) {
   const set = new Set(names);
   return names.filter((n) => !(n.endsWith(ARCHIVE_SUFFIX) && set.has(n.slice(0, -ARCHIVE_SUFFIX.length))));
 }
 
 // ── spec/01：schema 投影（fields + computes 均视为字段，与 store-graphql 对齐）──
+/** schema 投影串：fields + computes 拼「 { a, b }」；无字段返回空串（spec/01） */
 function schemaProjection(defn) {
   const fields = defn ? { ...(defn.fields || {}), ...(defn.computes || {}) } : null;
   const keys = fields ? Object.keys(fields) : [];
@@ -31,11 +33,13 @@ function schemaProjection(defn) {
 }
 
 // ── spec/01：idField（缺省 _id，定位值原样透传）──
+/** 取模型 idField（缺省 _id，定位值原样透传） */
 function idFieldOf(defn) {
   return (defn && defn.idField) || '_id';
 }
 
 // ── 协议面错误（spec/03 判定链的皮肤侧子集）──
+/** 协议面错误类（携带 code / detailCode，供 spec/03 判定链识别） */
 class SkinError extends Error {
   constructor(code, message, detailCode) {
     super(message);
@@ -45,6 +49,7 @@ class SkinError extends Error {
   }
 }
 
+/** 入参必须为 JSON 对象（数组 / 标量拒绝，spec/02） */
 function assertObject(value, field) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new SkinError('invalidBody', `${field} 必须为 JSON 对象（数组/标量拒绝，spec/02）`);
@@ -81,6 +86,7 @@ const NAME_CODES = {
   ProfileViolation: 'profileBlocked',
 };
 
+/** 宿主错误类名 → 皮肤主码（NoContext 另接受 machine code no_context） */
 function nameCodeOf(e) {
   if (!e) return null;
   if (NAME_CODES[e.name]) return NAME_CODES[e.name];
@@ -106,6 +112,7 @@ function legacyErrorOf(e, msg) {
   return { code: 'planError', detailCode, message: msg };
 }
 
+/** 错误 → { code, detailCode?, message } 总入口：profile_blocked / SkinError / 类名 / 旧码档 / 兜底 */
 function errorOf(e) {
   const blocked = profileBlockedOf(e);
   if (blocked) return blocked;
@@ -119,12 +126,15 @@ function errorOf(e) {
 }
 
 // ── spec/01：工具清单构建（工具对象 + 入参 JSON Schema 直出，无需 zod）──
+/** 拼 JSON Schema object 节点（properties + required，零 zod 依赖） */
 function obj(properties, required) {
   return { type: 'object', properties, required };
 }
 
+/** 单模型五工具（get / list / create / update / delete）+ 入参 JSON Schema 直出 */
 function modelTools(name, defn, description) {
   const desc = description || `${name}（MCP 工具面，由 schema 自动生成）`;
+  /** 工具描述前缀拼装（「模型说明 — 动作语义」） */
   const d = (s) => `${desc} — ${s}`;
   return [
     { name: `get_${name}`, description: d('按 id 查单条'), inputSchema: obj({ id: { type: 'string', description: '文档 id（原样透传）' } }, ['id']) },
@@ -215,6 +225,7 @@ function buildSurface(store, opts = {}) {
 
 // ── spec/02：映射表 handler ──
 
+/** 模型工具 handler：按工具名前缀分派到 store 原生 API（get 缺失即 not_found） */
 function modelHandler(store, toolName, name, proj, idField) {
   const verb = toolName.slice(0, toolName.indexOf('_'));
   return async (args) => {
@@ -242,18 +253,21 @@ function modelHandler(store, toolName, name, proj, idField) {
   };
 }
 
+/** 全局 query 工具 handler：强制 text2query 沙箱、routeOverride 恒 null */
 function queryHandler(store, opts) {
   return async (args) => {
     if (typeof args.gql !== 'string' || !args.gql.trim()) {
       throw new SkinError('invalidParam', 'gql 必须为非空字符串（自模型名始，spec/02）');
     }
     const t2q = opts.text2query; // createStdioServer 装配期已解析；exportTools 不执行无此键
+    /** 单次 GQL 直查闭包（routeOverride 恒 null，D5 / CWE-639） */
     const run = () => store.query(args.gql, args.params, null); // routeOverride 恒 null（D5/CWE-639）
     if (typeof t2q === 'function') return t2q(run);
     return run(); // 测试注入路径之外不可达：装配期已守卫
   };
 }
 
+/** describe 工具 handler：委托宿主 describeForAi（缺失即显式报错） */
 function describeHandler(store, opts) {
   return async () => {
     if (typeof store.describeForAi !== 'function') {
@@ -263,6 +277,7 @@ function describeHandler(store, opts) {
   };
 }
 
+/** ask 工具 handler：委托宿主 ask，返回 data / attempts / events 全量 */
 function askHandler(opts) {
   return async (args) => {
     if (typeof args.question !== 'string' || !args.question.trim()) {
@@ -483,7 +498,9 @@ function makeHttpHandler(wire) {
 /** 监听一次，失败原样抛出（端口占用不换端口，禁静默漂移） */
 function listenOnce(server, port, host) {
   return new Promise((resolve, reject) => {
+    /** listen 成功回调：摘掉 error 监听并 resolve */
     const onListening = () => { server.off('error', onError); resolve(); };
+    /** listen 失败回调：摘掉 listening 监听并 reject（不换端口，禁静默漂移） */
     const onError = (e) => { server.off('listening', onListening); reject(e); };
     server.once('error', onError);
     server.once('listening', onListening);
@@ -527,6 +544,7 @@ async function createHttpServer(store, opts = {}) {
   // 装配期先过一遍守卫（text2query 档位 / ask 依赖）：失败立即抛，不等首个请求才 500
   await createServer(store, { ...opts });
 
+  /** 每请求新建无状态 transport（SDK 禁止复用，防串消息 ID） */
   const createTransport = () => new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   const active = new Set(); // 活跃请求的 { transport, mcpServer }
   const wire = { store, opts, ctxFromRequest, createTransport, active, endpoint };
