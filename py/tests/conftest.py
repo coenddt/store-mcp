@@ -5,4 +5,5 @@ import pytest
 
 @pytest.fixture
 def anyio_backend():
-    return 'asyncio'
+    """固定 anyio 后端为 asyncio，避免 trio 引入无关行为差异。"""
+    return "asyncio"

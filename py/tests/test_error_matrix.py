@@ -15,10 +15,14 @@ def _named(name: str, message: str) -> Exception:
 
 
 def test_matrix_permission_to_permission_denied():
-    assert error_of(_named("PermissionError", "无访问权限"))["code"] == "permissionDenied"
+    """显式 name=PermissionError 的异常映射为 permissionDenied。"""
+    assert (
+        error_of(_named("PermissionError", "无访问权限"))["code"] == "permissionDenied"
+    )
 
 
 def test_matrix_no_context_to_no_context():
+    """NoContextError（按 name）与 code=no_context（按 code）均映射为 noContext。"""
     assert error_of(_named("NoContextError", "上下文缺失"))["code"] == "noContext"
     by_code = Exception("上下文缺失")
     by_code.code = "no_context"
@@ -50,6 +54,7 @@ def test_matrix_core_prefix_channels():
 
 
 def test_matrix_other_to_plan_error():
+    """未识别语义的普通异常兜底映射为 planError，message 原样透传。"""
     r = error_of(Exception("boom"))
     assert r["code"] == "planError"
     assert r["message"] == "boom"

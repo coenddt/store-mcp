@@ -5,3 +5,7 @@ __pycache__/
 dist/
 build/
 .venv/
+
+# 本地工具 / 覆盖率产物（不进仓）
+.coverage
+.video_agent/
