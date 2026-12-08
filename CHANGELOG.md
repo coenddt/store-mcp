@@ -3,6 +3,14 @@
 本文件记录 store-mcp（node / py 双实现共用 spec）的契约变更。
 格式遵循 Keep a Changelog；版本号由发布流程统一 bump。
 
+## Unreleased
+
+### Added
+
+- **Go 适配层 `go/`**：独立 module `github.com/coenddt/store-mcp-go`，提供 schema 工具生成、五动词映射、spec/03 错误链、JSON-RPC、无状态 HTTP 与行式 stdio。
+- **Go 测试**：共享 `conformance/cases.json` 工具面/归档断言、错误链、JSON-RPC/HTTP/stdio 单测及真实 SQLite HTTP CRUD。
+- **宿主端口显式化**：`Text2Query`、`Describer`、`Asker` 以依赖注入接入；Go 宿主尚未提供的能力未伪造，未配置时显式失败。
+
 ## 0.4.4 (2026-11-08)
 
 > 目标版本 **0.4.4**（未发布；版本号由发布流程统一 bump）。**单线发布**：`release/0.4.x` 维护分支已合回
