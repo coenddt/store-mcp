@@ -4,38 +4,100 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
 
-// ServeStdio reads newline-delimited JSON-RPC messages and writes one response
-// per non-notification request. It stops on EOF or context cancellation.
+const maxStdioMessage = 16 << 20
+
+// ServeStdio accepts both MCP stdio Content-Length framed messages and the
+// legacy newline-delimited JSON used by early Go hosts. Framed output is chosen
+// per request: a framed input receives framed responses, line input keeps NDJSON.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64*1024), 16<<20)
+	reader := bufio.NewReaderSize(in, 64*1024)
 	writer := bufio.NewWriter(out)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(bytesTrimSpace(line)) == 0 {
+	for {
+		raw, framed, err := readStdioMessage(reader)
+		if err == io.EOF {
+			return writer.Flush()
+		}
+		if err != nil {
+			return err
+		}
+		if len(raw) == 0 {
 			continue
 		}
-		response, err := s.HandleMessage(ctx, line)
+		response, err := s.HandleMessage(ctx, raw)
 		if err != nil {
 			return err
 		}
 		if response == nil {
 			continue
 		}
+		if framed {
+			if _, err := fmt.Fprintf(writer, "Content-Length: %d\r\n\r\n", len(response)); err != nil {
+				return err
+			}
+		}
 		if _, err := writer.Write(response); err != nil {
 			return err
 		}
-		if err := writer.WriteByte('\n'); err != nil {
-			return err
+		if !framed {
+			if err := writer.WriteByte('\n'); err != nil {
+				return err
+			}
 		}
 		if err := writer.Flush(); err != nil {
 			return err
 		}
 	}
-	return scanner.Err()
+}
+
+func readStdioMessage(reader *bufio.Reader) ([]byte, bool, error) {
+	first, err := reader.Peek(1)
+	if err != nil {
+		return nil, false, err
+	}
+	if first[0] == 'C' || first[0] == 'c' {
+		return readFramed(reader)
+	}
+	line, err := reader.ReadBytes('\n')
+	if err != nil && !(err == io.EOF && len(line) > 0) {
+		return nil, false, err
+	}
+	return bytesTrimSpace(line), false, nil
+}
+
+func readFramed(reader *bufio.Reader) ([]byte, bool, error) {
+	length := -1
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, true, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			break
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Content-Length") {
+			continue // Transport-specific headers are allowed by LSP framing.
+		}
+		length, err = strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || length < 0 || length > maxStdioMessage {
+			return nil, true, fmt.Errorf("stdio: 非法 Content-Length %q", value)
+		}
+	}
+	if length < 0 {
+		return nil, true, fmt.Errorf("stdio: 缺少 Content-Length")
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(reader, body); err != nil {
+		return nil, true, err
+	}
+	return body, true, nil
 }
 
 func bytesTrimSpace(input []byte) []byte {

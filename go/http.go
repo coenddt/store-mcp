@@ -9,14 +9,18 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	gostore "github.com/coenddt/go-store"
 )
 
-// HTTPOptions controls the streamable HTTP endpoint and per-request identity.
+// HTTPOptions controls the stateless streamable HTTP endpoint and identity.
 type HTTPOptions struct {
-	Host            string
-	Port            int
-	Endpoint        string
-	ContextFromHTTP func(*http.Request) (*context.Context, error)
+	Host     string
+	Port     int
+	Endpoint string
+	// ContextFromHTTP authenticates headers and returns the trusted identity.
+	// It is called before JSON-RPC dispatch; tool arguments cannot override it.
+	ContextFromHTTP func(*http.Request) (*gostore.Context, error)
 }
 
 // HTTPHandle wraps an MCP Server with endpoint and body guards.
@@ -45,14 +49,37 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func (h *HTTPHandle) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	switch r.Method {
+	case http.MethodPost:
+		h.handlePost(w, r)
+	case http.MethodGet, http.MethodDelete:
+		// Stateless mode: no SSE session stream and no server-side session to delete.
 		w.Header().Set("Allow", http.MethodPost)
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "methodNotAllowed", "message": "仅支持 POST JSON-RPC"})
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{
+			"error": "methodNotAllowed", "message": "无状态 MCP endpoint 仅支持 POST",
+		})
+	default:
+		w.Header().Set("Allow", http.MethodPost+", GET, DELETE")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "methodNotAllowed"})
+	}
+}
+
+func (h *HTTPHandle) handlePost(w http.ResponseWriter, r *http.Request) {
+	if mediaType := r.Header.Get("content-type"); mediaType != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "unsupportedMediaType"})
+		return
+	}
+	if accept := r.Header.Get("accept"); accept != "" && !strings.Contains(accept, "application/json") && !strings.Contains(accept, "*/*") {
+		writeJSON(w, http.StatusNotAcceptable, map[string]any{"error": "notAcceptable", "message": "响应需要 application/json"})
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "httpError", "message": err.Error()})
+		return
+	}
+	if len(body) >= 16<<20 {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "bodyTooLarge"})
 		return
 	}
 	ctx := r.Context()
@@ -63,8 +90,12 @@ func (h *HTTPHandle) handleMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if identity != nil {
-			ctx = *identity
+			ctx = WithAskContext(ctx, identity)
 		}
+	}
+	if isBatch(body) {
+		writeJSON(w, http.StatusBadRequest, rpcError(nil, -32600, "Invalid Request: batch not supported in stateless JSON-RPC mode"))
+		return
 	}
 	response, err := h.server.HandleMessage(ctx, body)
 	if err != nil {
@@ -77,6 +108,11 @@ func (h *HTTPHandle) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("content-type", "application/json; charset=utf-8")
 	_, _ = w.Write(response)
+}
+
+func isBatch(raw []byte) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return strings.HasPrefix(trimmed, "[")
 }
 
 // ServeHTTP starts listening and returns after the socket is bound. Port 0 is

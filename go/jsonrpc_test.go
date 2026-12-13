@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,34 @@ func doRPC(t *testing.T, server *Server, body string) RPCResponse {
 		t.Fatalf("response %s: %v", raw, err)
 	}
 	return response
+}
+
+type mcpNamedError struct{ name string }
+
+func (e *mcpNamedError) Error() string     { return "host named failure" }
+func (e *mcpNamedError) ErrorName() string { return e.name }
+
+type mcpEventError struct{ eventType string }
+
+func (e *mcpEventError) Error() string     { return "profile rejected" }
+func (e *mcpEventError) EventType() string { return e.eventType }
+
+func TestErrorOfAcceptsIndependentHostInterfaces(t *testing.T) {
+	if got := ErrorOf(&mcpNamedError{name: "PermissionError"}); got.Code != "permissionDenied" {
+		t.Fatalf("name-only permission=%+v", got)
+	}
+	if got := ErrorOf(&mcpNamedError{name: "AskExhausted"}); got.Code != "askExhausted" {
+		t.Fatalf("name-only ask=%+v", got)
+	}
+	if got := ErrorOf(&mcpEventError{eventType: "profile_blocked"}); got.DetailCode != "profileBlocked" {
+		t.Fatalf("event-only profile=%+v", got)
+	}
+	if got := ContextErrorOf(&mcpNamedError{name: "NoContextError"}); got.DetailCode != "unauthenticated" {
+		t.Fatalf("provider no-context=%+v", got)
+	}
+	if got := ContextErrorOf(&mcpNamedError{name: "PermissionError"}); got.Code != "permissionDenied" && got.DetailCode != "permissionDenied" {
+		t.Fatalf("provider permission=%+v", got)
+	}
 }
 
 func TestInitializeListAndUnknownMethod(t *testing.T) {
@@ -110,6 +139,28 @@ func TestHTTPToolsCallAndNotFoundPath(t *testing.T) {
 	if recorder.Code != http.StatusNotFound {
 		// http.ServeMux returns its own 404 for unregistered paths.
 		t.Fatalf("unknown path status = %d", recorder.Code)
+	}
+}
+
+func TestStdioContentLengthFraming(t *testing.T) {
+	server, _ := newTestRPCServer(t)
+	body := `{"jsonrpc":"2.0","id":7,"method":"ping"}`
+	input := bytes.NewBufferString("Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body)
+	var output bytes.Buffer
+	if err := server.ServeStdio(context.Background(), input, &output); err != nil {
+		t.Fatal(err)
+	}
+	raw := output.String()
+	if !strings.HasPrefix(raw, "Content-Length: ") || !strings.Contains(raw, "\r\n\r\n{") || strings.HasSuffix(raw, "\n") {
+		t.Fatalf("framed output=%q", raw)
+	}
+	header, payload, ok := strings.Cut(raw, "\r\n\r\n")
+	if !ok {
+		t.Fatalf("missing header separator: %q", raw)
+	}
+	length, _ := strconv.Atoi(strings.TrimPrefix(header, "Content-Length: "))
+	if length != len(payload) || !strings.Contains(payload, `"id":7`) {
+		t.Fatalf("length=%d payload=%q", length, payload)
 	}
 }
 

@@ -39,6 +39,20 @@ type Asker interface {
 // Text2Query runs fn inside the host's untrusted-GQL sandbox profile.
 type Text2Query func(ctx context.Context, fn func(context.Context) error) error
 
+type askContextKey struct{}
+
+// WithAskContext binds the trusted per-request ask identity. HTTP adapters use
+// this after authenticating headers; tool arguments can never set this value.
+func WithAskContext(ctx context.Context, actx *gostore.Context) context.Context {
+	return context.WithValue(ctx, askContextKey{}, actx)
+}
+
+// AskContextFrom returns the request-scoped trusted identity, if present.
+func AskContextFrom(ctx context.Context) (*gostore.Context, bool) {
+	actx, ok := ctx.Value(askContextKey{}).(*gostore.Context)
+	return actx, ok && actx != nil
+}
+
 // Options controls the MCP surface and trusted request identity.
 type Options struct {
 	Name            string

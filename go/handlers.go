@@ -116,7 +116,11 @@ func askHandler(opts Options) Handler {
 		if strings.TrimSpace(question) == "" {
 			return nil, invalidParam("question 必须为非空自然语言字符串")
 		}
-		result, err := opts.Asker.Ask(call.Ctx, question, opts.AskContext)
+		actx := opts.AskContext
+		if requestActx, ok := AskContextFrom(call.Ctx); ok {
+			actx = requestActx
+		}
+		result, err := opts.Asker.Ask(call.Ctx, question, actx)
 		if err != nil {
 			return nil, err
 		}

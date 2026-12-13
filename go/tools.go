@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	gostore "github.com/coenddt/go-store"
 )
 
 // FilterArchived removes XxxDeleted only when Xxx exists in the same registry.
@@ -113,6 +115,14 @@ type Handler func(ctx *CallContext, args map[string]any) (any, error)
 // BuildSurface resolves schemas, annotations and optional ask registration.
 func BuildSurface(st Store, opts Options) (*Surface, error) {
 	opts = opts.withDefaults()
+	if opts.Describer == nil {
+		switch typed := st.(type) {
+		case Describer:
+			opts.Describer = typed
+		case *gostore.Store:
+			opts.Describer = GoStoreDescriber{Store: typed}
+		}
+	}
 	names := opts.Resources
 	if names == nil {
 		list, err := st.ListSchemas()

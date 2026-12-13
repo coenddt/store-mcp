@@ -30,14 +30,18 @@ func ErrorOf(err error) *SkinError {
 	if errors.As(err, &skin) {
 		return skin
 	}
-	var typed interface {
-		ErrorCode() string
-		ErrorName() string
-		EventType() string
-	}
 	code, name, eventType := "", "", ""
-	if errors.As(err, &typed) {
-		code, name, eventType = typed.ErrorCode(), typed.ErrorName(), typed.EventType()
+	var coder interface{ ErrorCode() string }
+	if errors.As(err, &coder) {
+		code = coder.ErrorCode()
+	}
+	var namer interface{ ErrorName() string }
+	if errors.As(err, &namer) {
+		name = namer.ErrorName()
+	}
+	var eventTyped interface{ EventType() string }
+	if errors.As(err, &eventTyped) {
+		eventType = eventTyped.EventType()
 	}
 	if coded, ok := err.(interface{ Code() string }); ok && code == "" {
 		code = coded.Code()
@@ -78,8 +82,10 @@ func ContextErrorOf(err error) *SkinError {
 	if err == nil {
 		return nil
 	}
+	// Node context mapping special-cases only PermissionError. no_context from
+	// a provider is still an identity-construction failure (unauthenticated).
 	normalized := ErrorOf(err)
-	if normalized.Code == "permissionDenied" || normalized.Code == "noContext" || normalized.DetailCode == "permissionDenied" || normalized.DetailCode == "noContext" {
+	if normalized.Code == "permissionDenied" || normalized.DetailCode == "permissionDenied" {
 		return normalized
 	}
 	return &SkinError{Code: "planError", DetailCode: "unauthenticated", Message: err.Error(), Cause: err}
